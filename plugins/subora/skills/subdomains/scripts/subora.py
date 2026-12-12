@@ -1,13 +1,16 @@
 """Small Subora client. Requires Python 3.11+ and no packages."""
 
 import argparse
+import getpass
 import ipaddress
 import json
 import os
 import re
 import socket
 import sys
+import tempfile
 from http.client import HTTPSConnection, HTTPException
+from pathlib import Path
 
 HOST = "api.subora.ru"
 PATH = "/v1/subdomains"
@@ -43,8 +46,67 @@ def record(name, ip):
     }
 
 
-def request(payload=None):
-    token = os.getenv("SUBORA_TOKEN", "").strip()
+def credential_path():
+    return Path.home() / ".subora" / ("token.dpapi" if os.name == "nt" else "token")
+
+
+def windows_protect(value, decrypt=False):
+    """Use native current-user DPAPI without passing secrets to a subprocess."""
+    import ctypes as ct
+    from ctypes import wintypes
+
+    class Blob(ct.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ct.c_void_p)]
+
+    raw = bytes.fromhex(value) if decrypt else value.encode("ascii")
+    buffer = ct.create_string_buffer(raw)
+    source = Blob(len(raw), ct.cast(buffer, ct.c_void_p))
+    target = Blob()
+    crypto = ct.WinDLL("crypt32")
+    transform = crypto.CryptUnprotectData if decrypt else crypto.CryptProtectData
+    # CRYPTPROTECT_UI_FORBIDDEN. No machine-wide access or interactive prompts.
+    if not transform(ct.byref(source), None, None, None, None, 1, ct.byref(target)):
+        raise ClientError("credential_store_error")
+    try:
+        result = ct.string_at(target.data, target.size)
+        return result.decode("ascii") if decrypt else result.hex()
+    finally:
+        ct.memset(target.data, 0, target.size)
+        ct.WinDLL("kernel32").LocalFree(ct.c_void_p(target.data))
+
+
+def save_token(token):
+    path = credential_path()
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if path.parent.is_symlink():
+        raise ClientError("unsafe_storage_directory")
+    if os.name != "nt":
+        info = path.parent.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ClientError("unsafe_storage_permissions")
+    value = windows_protect(token) if os.name == "nt" else token
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+        tmp.write(value.encode("ascii"))
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def read_token():
+    if os.getenv("SUBORA_TOKEN"):
+        return os.environ["SUBORA_TOKEN"].strip()
+    path = credential_path()
+    if not path.is_file() or path.is_symlink():
+        raise ClientError("connect_or_set_SUBORA_TOKEN")
+    value = path.read_text(encoding="ascii").strip()
+    return windows_protect(value, decrypt=True) if os.name == "nt" else value
+
+
+def request(payload=None, *, token=None):
+    if token is None:
+        token = read_token()
     if not re.fullmatch(r"subora_[a-zA-Z0-9_-]{43}", token):
         raise ClientError("set_SUBORA_TOKEN_from_Telegram")
     conn = HTTPSConnection(HOST, timeout=20)
@@ -64,6 +126,19 @@ def request(payload=None):
 
 
 def run(action, name=None, ip=None):
+    if action == "connect":
+        if os.getenv("SUBORA_TOKEN"):
+            raise ClientError("SUBORA_TOKEN_already_set_use_list_or_unset")
+        token = (
+            getpass.getpass("Subora token: ")
+            if sys.stdin.isatty()
+            else sys.stdin.readline(128)
+        ).strip()
+        _, data = request(token=token)
+        if not isinstance(data, dict) or not isinstance(data.get("subdomains"), list):
+            raise ClientError("invalid_response")
+        save_token(token)
+        return {"status": "connected", "used": len(data["subdomains"])}
     if action == "list":
         _, data = request()
         limit = data["limit"]
@@ -102,6 +177,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
+    actions.add_parser("connect")
     for action in ("create", "check"):
         sub = actions.add_parser(action)
         sub.add_argument("name")

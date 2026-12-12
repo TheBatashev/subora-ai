@@ -1,4 +1,7 @@
+import io
 import json
+import tempfile
+from pathlib import Path
 import os
 import unittest
 from unittest.mock import patch
@@ -8,6 +11,11 @@ from plugins.subora.skills.subdomains.scripts import subora
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = patch.object(Path, "home", return_value=Path(tmp.name))
+        home.start()
+        self.addCleanup(home.stop)
         self.token = "subora_" + "x" * 43
         env = patch.dict(os.environ, SUBORA_TOKEN=self.token)
         env.start()
@@ -17,6 +25,23 @@ class ClientTests(unittest.TestCase):
         self.addCleanup(self.transport.stop)
         self.response = self.conn.getresponse.return_value
         self.response.status = 200
+
+    def test_connect_checks_token_before_saving_and_reuses_it(self):
+        os.environ.pop("SUBORA_TOKEN")
+        self.response.read.return_value = '{"limit":5,"subdomains":[]}'
+        with patch("sys.stdin", io.StringIO(self.token + "\n")):
+            self.assertEqual(subora.run("connect"), {"status": "connected", "used": 0})
+        path = subora.credential_path()
+        if os.name == "nt":
+            self.assertNotIn(self.token, path.read_text())
+        else:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(subora.run("list")["remaining"], 5)
+        self.response.status = 401
+        with patch("sys.stdin", io.StringIO("subora_" + "y" * 43)):
+            with self.assertRaises(subora.ClientError):
+                subora.run("connect")
+        self.assertEqual(subora.read_token(), self.token)
 
     def test_list_omits_telegram_id_and_untrusted_text(self):
         self.response.read.return_value = json.dumps(
