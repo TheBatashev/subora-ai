@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "subora",
+  "version": "1.0.0",
+  "description": "Настрой поддомен subora.ru или subora.online на IP сервера. Покажи мои поддомены и свободные места.",
+  "author": {
+    "name": "Batashev Studio"
+  },
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Subora",
+        "shortDescription": "Бесплатные поддомены для ваших проектов",
+        "category": "Developer Tools",
+        "defaultPrompt": [
+          "Настрой поддомен для моего проекта в зоне subora.ru",
+          "Покажи мои поддомены и сколько ещё можно создать"
+        ]
+      }
+    }
+  }
+}

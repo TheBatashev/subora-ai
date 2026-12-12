@@ -1,0 +1,16 @@
+{
+  "name": "subora-ai",
+  "metadata": {
+    "description": "ИИ-ассистенты для работы с бесплатными поддоменами Subora."
+  },
+  "owner": {
+    "name": "Batashev Studio"
+  },
+  "plugins": [
+    {
+      "name": "subora",
+      "source": "./plugins/subora",
+      "description": "Настрой поддомен subora.ru или subora.online на IP сервера. Покажи мои поддомены и свободные места."
+    }
+  ]
+}
